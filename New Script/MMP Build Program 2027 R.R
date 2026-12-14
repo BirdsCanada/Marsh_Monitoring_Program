@@ -1,9 +1,87 @@
-setwd("T:/MARSH/Trend Analyses")
 rm(list=ls(all=TRUE))
-memory.limit(4095)
-source("I:/R-functions/functions.r")
-require(lattice)
-library(sqldf)
+
+# Run from the repository root or from within New Script
+if (basename(getwd()) != "New Script") setwd("New Script")
+
+# Create directories in New Script if they don't already exist
+new_dirs <- c("0_source", "Data", "Output", "Output/Plots")
+for (d in new_dirs) {
+  if (!dir.exists(d)) dir.create(d, recursive = TRUE)
+}
+
+####Source Scripts
+
+#Load Library
+#This should be move to a 0_source scripts folder along with any stand along functions
+library(naturecounts)
+library(tidyverse)
+library(sf)
+
+#Create direcotries in New Scripts folder if they don't already exisit
+out.dir <- "Output"
+data.dir <- "Data"
+plot.dir <- file.path(out.dir, "Plots")
+
+####End Sources Scripts
+
+####
+#Load Data
+MMPBirds <- nc_data_dl(collections = "MMPBIRDS", username = "dethier", info = "Danielle updating MMP codeset", fields_set = "extended")
+#Save a copy in the output directory
+write_csv(MMPBirds, file.path(data.dir, "MMPBIRDS.csv"))
+#Read the saved copy from the data directory
+MMPBirds <- read_csv(file.path(data.dir, "MMPBIRDS.csv"))
+
+###
+#Plot route level data
+
+# Route-level coordinates: mean of station coordinates within each route
+routes <- MMPBirds |>
+  group_by(RouteIdentifier) |>
+  summarise(
+    latitude = mean(DecimalLatitude),
+    longitude = mean(DecimalLongitude),
+    n_stations = n_distinct(SiteCode),
+    .groups = "drop"
+  ) |>
+  arrange(RouteIdentifier)
+
+# Great Lakes subbasins basemap
+basin <- st_read(file.path(data.dir, "greatlakes_subbasins.shp"), quiet = TRUE) |>
+  st_transform(4326)
+
+pts <- st_as_sf(routes, coords = c("longitude", "latitude"), crs = 4326, remove = FALSE)
+
+# Assign each route to a subbasin and BCR (NA if outside all polygons)
+bcr <- st_read(file.path(data.dir, "bcr2026_statprov.shp"), quiet = TRUE)
+
+subbasin_match <- pts |>
+  st_join(basin |> select(subbasin = merge)) |>
+  st_drop_geometry()
+
+bcr_match <- st_transform(pts, st_crs(bcr)) |>
+  st_join(bcr |> select(bcr, bcr_name = bcr_name_e)) |>
+  st_drop_geometry() |>
+  # Routes on shared polygon edges match more than one polygon, always with the same BCR
+  distinct(RouteIdentifier, .keep_all = TRUE) |>
+  select(RouteIdentifier, bcr, bcr_name)
+
+routes <- subbasin_match |>
+  left_join(bcr_match, by = "RouteIdentifier")
+write_csv(routes, file.path(out.dir, "MMP_route_coordinates.csv"))
+
+bb <- st_bbox(basin)
+
+route_map <- ggplot() +
+  geom_sf(data = basin, fill = "grey90", colour = "grey50", linewidth = 0.2) +
+  geom_sf(data = pts, colour = "darkgreen", size = 0.8) +
+  coord_sf(xlim = c(bb$xmin, bb$xmax), ylim = c(bb$ymin, bb$ymax), expand = FALSE) +
+  labs(title = "MMP route locations", caption = "Basemap: Great Lakes subbasins. Points are route mean coordinates.") +
+  theme_minimal()
+
+ggsave(file.path(plot.dir, "MMP_route_map.png"), route_map, width = 8, height = 6, dpi = 200)
+route_map
+
 
 ######################################################################################################################################
 # OVERVIEW
@@ -56,10 +134,10 @@ library(sqldf)
 ################################################################################
 # 1.a IMPORT ROUTE LEVEL INFORMATION
 ################################################################################
-# INPUT:  vwMmpRouteMaster, from the BSCDATA database.
-# PROCESSSING: minor renaming, capitalizing of column values, etc.
+
 # OUTPUT 1: mmproutes - database which contains one row per route, such as 
 #	latitude and longitude, basin location, AOC designation, etc.
+
 # OUTPUT 2: QCroutes: a list of routes which are in Quebec --> need to process BIRD surveys
 #	    from Quebec differently than Great Lakes information BIRD surveys 
 #	    (see Section 3C below

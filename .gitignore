@@ -53,3 +53,8 @@ rsconnect/
 .pdf
 .jpeg
 .positai
+
+# Local legacy scripts and data
+/Old Scripts/
+/New Script/Data/
+/New Script/Output/
