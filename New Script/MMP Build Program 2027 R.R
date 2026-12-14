@@ -16,6 +16,7 @@ for (d in new_dirs) {
 library(naturecounts)
 library(tidyverse)
 library(sf)
+library(leaflet)
 
 #Create direcotries in New Scripts folder if they don't already exisit
 out.dir <- "Output"
@@ -33,7 +34,7 @@ write_csv(MMPBirds, file.path(data.dir, "MMPBIRDS.csv"))
 MMPBirds <- read_csv(file.path(data.dir, "MMPBIRDS.csv"))
 
 ###
-#Plot route level data
+#Assign Route level data to BCR, Basin, and Coastal 
 
 # Route-level coordinates: mean of station coordinates within each route
 routes <- MMPBirds |>
@@ -47,29 +48,61 @@ routes <- MMPBirds |>
   arrange(RouteIdentifier)
 
 # Great Lakes subbasins basemap
-basin <- st_read(file.path(data.dir, "greatlakes_subbasins.shp"), quiet = TRUE) |>
+basin <- st_read(file.path(data.dir, "greatlakes_subbasins_withStLaw.shp"), quiet = TRUE) |>
   st_transform(4326)
+# BCR basemap
+bcr <- st_read(file.path(data.dir, "BCR2026.shp"), quiet = TRUE)
+# Coastal layers: Great Lakes coastal wetlands and Great Lakes shoreline polygons
+wet <- st_read(file.path(data.dir, "glcwc_cwi_polygon.shp"), quiet = TRUE) |>
+  st_make_valid() |>
+  st_transform(st_crs(bcr))
+shore <- st_read(file.path(data.dir, "Great Lakes MAP ALL 5.shp"), quiet = TRUE) |>
+  st_make_valid() |>
+  st_transform(st_crs(bcr))
 
+# Create ponits layer
 pts <- st_as_sf(routes, coords = c("longitude", "latitude"), crs = 4326, remove = FALSE)
+pts_bcr_proj <- st_transform(pts, st_crs(bcr))
 
-# Assign each route to a subbasin and BCR (NA if outside all polygons)
-bcr <- st_read(file.path(data.dir, "bcr2026_statprov.shp"), quiet = TRUE)
-
+# Assign each route to a subbasin and BCR 
 subbasin_match <- pts |>
   st_join(basin |> select(subbasin = merge)) |>
   st_drop_geometry()
 
-bcr_match <- st_transform(pts, st_crs(bcr)) |>
+bcr_match <- pts_bcr_proj |>
   st_join(bcr |> select(bcr, bcr_name = bcr_name_e)) |>
   st_drop_geometry() |>
   # Routes on shared polygon edges match more than one polygon, always with the same BCR
   distinct(RouteIdentifier, .keep_all = TRUE) |>
-  select(RouteIdentifier, bcr, bcr_name)
+  select(RouteIdentifier, bcr, bcr_name) |>
+  mutate(bcr_assignment = if_else(is.na(bcr), "nearest polygon", "within polygon"))
+
+# Routes outside every BCR polygon take the nearest polygon
+miss <- which(is.na(bcr_match$bcr))
+if (length(miss) > 0) {
+  miss_pts <- pts_bcr_proj[match(bcr_match$RouteIdentifier[miss], pts_bcr_proj$RouteIdentifier), ]
+  nearest <- bcr[st_nearest_feature(miss_pts, bcr), ]
+  bcr_match$bcr[miss] <- nearest$bcr
+  bcr_match$bcr_name[miss] <- nearest$bcr_name_e
+}
 
 routes <- subbasin_match |>
   left_join(bcr_match, by = "RouteIdentifier")
+
+# Coastal flag: route within 250 m of the Great Lakes shoreline or a coastal wetland
+# Lake polygons: a route inside a lake, or within 250 m of it, counts as coastal
+
+pts_m <- st_transform(pts, st_crs(bcr))
+coastal_routes <- tibble(
+  RouteIdentifier = pts_m$RouteIdentifier,
+  coastal = lengths(st_is_within_distance(pts_m, shore, dist = 250)) > 0 |
+    lengths(st_is_within_distance(pts_m, wet, dist = 250)) > 0
+)
+routes <- routes |>
+  left_join(coastal_routes, by = "RouteIdentifier")
 write_csv(routes, file.path(out.dir, "MMP_route_coordinates.csv"))
 
+## Plots of route level data assignment 
 bb <- st_bbox(basin)
 
 route_map <- ggplot() +
@@ -81,6 +114,71 @@ route_map <- ggplot() +
 
 ggsave(file.path(plot.dir, "MMP_route_map.png"), route_map, width = 8, height = 6, dpi = 200)
 route_map
+
+bcr_wgs <- st_transform(bcr, 4326)
+
+route_map_bcr <- ggplot() +
+  geom_sf(data = bcr_wgs, fill = "grey90", colour = "grey50", linewidth = 0.2) +
+  geom_sf(data = pts, colour = "darkgreen", size = 0.8) +
+  coord_sf(xlim = range(c(bb$xmin, bb$xmax, pts$longitude)), ylim = range(c(bb$ymin, bb$ymax, pts$latitude)), expand = FALSE) +
+  labs(title = "MMP route locations", caption = "Basemap: Bird Conservation Regions. Points are route mean coordinates.") +
+  theme_minimal()
+
+ggsave(file.path(plot.dir, "MMP_route_map_bcr.png"), route_map_bcr, width = 8, height = 6, dpi = 200)
+route_map_bcr
+
+# Coastal map: shoreline and coastal wetland polygons, with routes labelled coastal or inland
+wet_wgs <- wet |> select(geometry) |> st_transform(4326)
+shore_wgs <- shore |> select(geometry) |> st_transform(4326)
+pts_coastal <- pts |>
+  left_join(routes |> select(RouteIdentifier, coastal), by = "RouteIdentifier") |>
+  mutate(coastal_label = if_else(coastal, "Coastal", "Inland"))
+
+route_map_coastal <- ggplot() +
+  geom_sf(data = shore_wgs, aes(fill = "Great Lakes shoreline"), colour = NA) +
+  geom_sf(data = wet_wgs, aes(fill = "Coastal wetland"), colour = NA) +
+  geom_sf(data = pts_coastal, aes(colour = coastal_label), size = 0.8) +
+  scale_fill_manual(values = c("Great Lakes shoreline" = "lightblue", "Coastal wetland" = "forestgreen"), name = NULL) +
+  scale_colour_manual(values = c("Coastal" = "red", "Inland" = "black"), name = NULL) +
+  coord_sf(xlim = range(c(bb$xmin, bb$xmax, pts$longitude)), ylim = range(c(bb$ymin, bb$ymax, pts$latitude)), expand = FALSE) +
+  labs(title = "MMP routes: coastal and inland", caption = "Coastal = within 250 m of the shoreline or a coastal wetland.") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+ggsave(file.path(plot.dir, "MMP_route_map_coastal.png"), route_map_coastal, width = 8, height = 6, dpi = 200)
+route_map_coastal
+
+# Interactive coastal map (Leaflet), saved as a standalone HTML file
+pts_leaf <- pts_coastal |>
+  left_join(routes |> select(RouteIdentifier, subbasin, bcr, bcr_name), by = "RouteIdentifier") |>
+  mutate(popup = paste0(
+    "<b>", RouteIdentifier, "</b><br>",
+    "Status: ", coastal_label, "<br>",
+    "Subbasin: ", subbasin, "<br>",
+    "BCR: ", bcr, " ", bcr_name, "<br>",
+    "Stations: ", n_stations
+  ))
+# Simplify in metres (BCR Lambert projection) so the HTML file stays a manageable size
+shore_leaf <- shore |> st_simplify(dTolerance = 100, preserveTopology = TRUE) |> st_transform(4326)
+wet_leaf <- wet |> st_simplify(dTolerance = 50, preserveTopology = TRUE) |> st_transform(4326)
+
+route_leaf <- leaflet() |>
+  addProviderTiles("Esri.WorldImagery", group = "Satellite") |>
+  addProviderTiles("CartoDB.Positron", group = "Map") |>
+  hideGroup("Map") |>
+  addPolygons(data = shore_leaf, fillColor = "lightblue", fillOpacity = 0.6, weight = 0, group = "Great Lakes shoreline") |>
+  addPolygons(data = wet_leaf, fillColor = "forestgreen", fillOpacity = 0.6, weight = 0, group = "Coastal wetlands") |>
+  addCircleMarkers(data = pts_leaf, radius = 4, stroke = FALSE, fillOpacity = 0.9,
+                   color = ~ifelse(coastal, "red", "black"), popup = ~popup, label = ~RouteIdentifier, group = "Routes") |>
+  addLegend(position = "bottomright", colors = c("red", "black", "lightblue", "forestgreen"),
+            labels = c("Coastal route", "Inland route", "Great Lakes shoreline", "Coastal wetland"), opacity = 1) |>
+  addLayersControl(baseGroups = c("Map", "Satellite"),
+                   overlayGroups = c("Routes", "Great Lakes shoreline", "Coastal wetlands"),
+                   options = layersControlOptions(collapsed = FALSE))
+
+htmlwidgets::saveWidget(route_leaf, file.path(plot.dir, "MMP_route_map_coastal.html"),
+                        selfcontained = TRUE, title = "MMP routes: coastal and inland")
+route_leaf
 
 
 ######################################################################################################################################
