@@ -19,9 +19,6 @@
 # .~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`
 
 
-setwd("T:/MARSH/Trend Analyses")
-rm(list=ls(all=TRUE))
-memory.limit(4095)
 library(sqldf)
 library(lme4)
 
