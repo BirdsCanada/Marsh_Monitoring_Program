@@ -47,6 +47,17 @@ routes <- MMPBirds |>
   ) |>
   arrange(RouteIdentifier)
 
+# Station coordinates
+station <- MMPBirds |>
+  group_by(SiteCode, RouteIdentifier) |>
+  summarise(
+    latitude = mean(DecimalLatitude),
+    longitude = mean(DecimalLongitude),
+    .groups = "drop"
+  ) |>
+  arrange(SiteCode)
+
+
 # Great Lakes subbasins basemap
 basin <- st_read(file.path(data.dir, "greatlakes_subbasins_withStLaw.shp"), quiet = TRUE) |>
   st_transform(4326)
@@ -63,6 +74,9 @@ shore <- st_read(file.path(data.dir, "Great Lakes MAP ALL 5.shp"), quiet = TRUE)
 # Create ponits layer
 pts <- st_as_sf(routes, coords = c("longitude", "latitude"), crs = 4326, remove = FALSE)
 pts_bcr_proj <- st_transform(pts, st_crs(bcr))
+
+pts_station <- st_as_sf(station, coords = c("longitude", "latitude"), crs = 4326, remove = FALSE)
+pts_s <- st_transform(pts_station, st_crs(bcr))
 
 # Assign each route to a subbasin and BCR 
 subbasin_match <- pts |>
@@ -87,98 +101,101 @@ if (length(miss) > 0) {
 }
 
 routes <- subbasin_match |>
-  left_join(bcr_match, by = "RouteIdentifier")
+  left_join(bcr_match, by = "RouteIdentifier") |> 
+  select(-latitude, -longitude)
 
-# Coastal flag: route within 250 m of the Great Lakes shoreline or a coastal wetland
+# Coastal flag: station within 250 m of the Great Lakes shoreline or a coastal wetland
 # Lake polygons: a route inside a lake, or within 250 m of it, counts as coastal
 
-pts_m <- st_transform(pts, st_crs(bcr))
-coastal_routes <- tibble(
-  RouteIdentifier = pts_m$RouteIdentifier,
-  coastal = lengths(st_is_within_distance(pts_m, shore, dist = 250)) > 0 |
-    lengths(st_is_within_distance(pts_m, wet, dist = 250)) > 0
+coastal_stations <- tibble(
+  SiteCode = pts_s$SiteCode,
+  coastal = lengths(st_is_within_distance(pts_s, shore, dist = 250)) > 0 |
+    lengths(st_is_within_distance(pts_s, wet, dist = 250)) > 0
 )
-routes <- routes |>
-  left_join(coastal_routes, by = "RouteIdentifier")
-write_csv(routes, file.path(out.dir, "MMP_route_coordinates.csv"))
+station <- station |>
+  left_join(coastal_stations, by = "SiteCode") |> 
+  left_join(routes, by="RouteIdentifier")
+
+write_csv(station, file.path(out.dir, "MMP_station_coordinates.csv"))
 
 ## Plots of route level data assignment 
 bb <- st_bbox(basin)
 
-route_map <- ggplot() +
+station_map <- ggplot() +
   geom_sf(data = basin, fill = "grey90", colour = "grey50", linewidth = 0.2) +
-  geom_sf(data = pts, colour = "darkgreen", size = 0.8) +
+  geom_sf(data = pts_s, colour = "darkgreen", size = 0.8) +
   coord_sf(xlim = c(bb$xmin, bb$xmax), ylim = c(bb$ymin, bb$ymax), expand = FALSE) +
-  labs(title = "MMP route locations", caption = "Basemap: Great Lakes subbasins. Points are route mean coordinates.") +
+  labs(title = "MMP route locations", caption = "Basemap: Great Lakes subbasins") +
   theme_minimal()
+station_map
 
-ggsave(file.path(plot.dir, "MMP_route_map.png"), route_map, width = 8, height = 6, dpi = 200)
-route_map
+ggsave(file.path(plot.dir, "MMP_station_map.png"), station_map, width = 8, height = 6, dpi = 200)
 
 bcr_wgs <- st_transform(bcr, 4326)
 
-route_map_bcr <- ggplot() +
+station_map_bcr <- ggplot() +
   geom_sf(data = bcr_wgs, fill = "grey90", colour = "grey50", linewidth = 0.2) +
-  geom_sf(data = pts, colour = "darkgreen", size = 0.8) +
+  geom_sf(data = pts_s, colour = "darkgreen", size = 0.8) +
   coord_sf(xlim = range(c(bb$xmin, bb$xmax, pts$longitude)), ylim = range(c(bb$ymin, bb$ymax, pts$latitude)), expand = FALSE) +
-  labs(title = "MMP route locations", caption = "Basemap: Bird Conservation Regions. Points are route mean coordinates.") +
+  labs(title = "MMP station locations", caption = "Basemap: Bird Conservation Regions") +
   theme_minimal()
+station_map_bcr
 
-ggsave(file.path(plot.dir, "MMP_route_map_bcr.png"), route_map_bcr, width = 8, height = 6, dpi = 200)
-route_map_bcr
+ggsave(file.path(plot.dir, "MMP_station_map_bcr.png"), station_map_bcr, width = 8, height = 6, dpi = 200)
+
 
 # Coastal map: shoreline and coastal wetland polygons, with routes labelled coastal or inland
 wet_wgs <- wet |> select(geometry) |> st_transform(4326)
 shore_wgs <- shore |> select(geometry) |> st_transform(4326)
-pts_coastal <- pts |>
-  left_join(routes |> select(RouteIdentifier, coastal), by = "RouteIdentifier") |>
+pts_coastal <- pts_s |>
+  left_join(station |> select(SiteCode, coastal), by = "SiteCode") |>
   mutate(coastal_label = if_else(coastal, "Coastal", "Inland"))
 
-route_map_coastal <- ggplot() +
+station_map_coastal <- ggplot() +
   geom_sf(data = shore_wgs, aes(fill = "Great Lakes shoreline"), colour = NA) +
   geom_sf(data = wet_wgs, aes(fill = "Coastal wetland"), colour = NA) +
   geom_sf(data = pts_coastal, aes(colour = coastal_label), size = 0.8) +
   scale_fill_manual(values = c("Great Lakes shoreline" = "lightblue", "Coastal wetland" = "forestgreen"), name = NULL) +
   scale_colour_manual(values = c("Coastal" = "red", "Inland" = "black"), name = NULL) +
   coord_sf(xlim = range(c(bb$xmin, bb$xmax, pts$longitude)), ylim = range(c(bb$ymin, bb$ymax, pts$latitude)), expand = FALSE) +
-  labs(title = "MMP routes: coastal and inland", caption = "Coastal = within 250 m of the shoreline or a coastal wetland.") +
+  labs(title = "MMP Stations: coastal and inland", caption = "Coastal = within 250 m of the shoreline or a coastal wetland.") +
   theme_minimal() +
   theme(legend.position = "bottom")
+station_map_coastal
 
-ggsave(file.path(plot.dir, "MMP_route_map_coastal.png"), route_map_coastal, width = 8, height = 6, dpi = 200)
-route_map_coastal
+ggsave(file.path(plot.dir, "MMP_station_map_coastal.png"), station_map_coastal, width = 8, height = 6, dpi = 200)
 
 # Interactive coastal map (Leaflet), saved as a standalone HTML file
 pts_leaf <- pts_coastal |>
-  left_join(routes |> select(RouteIdentifier, subbasin, bcr, bcr_name), by = "RouteIdentifier") |>
+  left_join(station |> select(SiteCode, subbasin, bcr, bcr_name), by = "SiteCode") |>
   mutate(popup = paste0(
-    "<b>", RouteIdentifier, "</b><br>",
+    "<b>", SiteCode, "</b><br>",
     "Status: ", coastal_label, "<br>",
     "Subbasin: ", subbasin, "<br>",
-    "BCR: ", bcr, " ", bcr_name, "<br>",
-    "Stations: ", n_stations
-  ))
+    "BCR: ", bcr, " ", bcr_name, "<br>"
+  )) |>
+  st_transform(4326)
 # Simplify in metres (BCR Lambert projection) so the HTML file stays a manageable size
 shore_leaf <- shore |> st_simplify(dTolerance = 100, preserveTopology = TRUE) |> st_transform(4326)
 wet_leaf <- wet |> st_simplify(dTolerance = 50, preserveTopology = TRUE) |> st_transform(4326)
 
-route_leaf <- leaflet() |>
+station_leaf <- leaflet() |>
   addProviderTiles("Esri.WorldImagery", group = "Satellite") |>
   addProviderTiles("CartoDB.Positron", group = "Map") |>
   hideGroup("Map") |>
   addPolygons(data = shore_leaf, fillColor = "lightblue", fillOpacity = 0.6, weight = 0, group = "Great Lakes shoreline") |>
   addPolygons(data = wet_leaf, fillColor = "forestgreen", fillOpacity = 0.6, weight = 0, group = "Coastal wetlands") |>
   addCircleMarkers(data = pts_leaf, radius = 4, stroke = FALSE, fillOpacity = 0.9,
-                   color = ~ifelse(coastal, "red", "black"), popup = ~popup, label = ~RouteIdentifier, group = "Routes") |>
+                   color = ~ifelse(coastal, "red", "black"), popup = ~popup, label = ~SiteCode, group = "Station") |>
   addLegend(position = "bottomright", colors = c("red", "black", "lightblue", "forestgreen"),
             labels = c("Coastal route", "Inland route", "Great Lakes shoreline", "Coastal wetland"), opacity = 1) |>
   addLayersControl(baseGroups = c("Map", "Satellite"),
-                   overlayGroups = c("Routes", "Great Lakes shoreline", "Coastal wetlands"),
+                   overlayGroups = c("Station", "Great Lakes shoreline", "Coastal wetlands"),
                    options = layersControlOptions(collapsed = FALSE))
 
-htmlwidgets::saveWidget(route_leaf, file.path(plot.dir, "MMP_route_map_coastal.html"),
-                        selfcontained = TRUE, title = "MMP routes: coastal and inland")
-route_leaf
+htmlwidgets::saveWidget(station_leaf, file.path(plot.dir, "MMP_station_map_coastal.html"),
+                        selfcontained = TRUE, title = "MMP stations: coastal and inland")
+station_leaf
 
 
 ######################################################################################################################################
