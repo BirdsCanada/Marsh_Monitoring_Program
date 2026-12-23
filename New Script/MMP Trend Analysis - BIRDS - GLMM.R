@@ -14,13 +14,7 @@
 # of the # of stations per route is done with the "offset" command in the model formula, rather as
 # a "fixed prior" in the Bayesian analysis.
 
-# .~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`
-# 		Latest Author Robert William Rankin (robertw.rankin@gmail.com)
-# .~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`*Oo~._.~oO*`
 
-
-library(sqldf)
-library(lme4)
 
 ############################################################
 # Set up data
